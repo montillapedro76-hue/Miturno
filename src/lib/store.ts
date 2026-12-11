@@ -361,19 +361,59 @@ export class QueueStore {
       notes?: string;
     }
   ): Promise<QueueVisit> {
-    const res = await fetch(`/api/queues/${encodeURIComponent(queueId)}/join`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
+    try {
+      const res = await fetch(`/api/queues/${encodeURIComponent(queueId)}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
 
-    if (res.ok) {
-      const payload = (await res.json()) as { visit: QueueVisit; state: ServerStatePayload };
-      this.applyServerState(payload.state, true);
-      return payload.visit;
+      if (res.ok) {
+        const payload = (await res.json()) as { visit: QueueVisit; state: ServerStatePayload };
+        this.applyServerState(payload.state, true);
+        return payload.visit;
+      }
+    } catch {
+      // Fallback for static hosting (Vercel) without Express server backend
     }
 
-    throw new Error('No se pudo registrar el turno en el servidor.');
+    const cache = this.ensureCache();
+    const queue = cache.queues.find((q) => q.id === queueId || q.slug === queueId);
+    if (!queue) {
+      throw new Error('Cola no encontrada.');
+    }
+
+    const queueVisits = cache.visits.filter((v) => v.queue_id === queue.id);
+    const nextNum = queueVisits.length + 1;
+    const ticketCode = `${queue.ticket_prefix || ''}${String(nextNum).padStart(3, '0')}`;
+    const chosenService = data.service_name || queue.services[0]?.name || 'Servicio General';
+    const matchedService = queue.services.find((s) => s.name === chosenService);
+
+    const newVisit: QueueVisit = {
+      id: 'visit-' + Math.random().toString(36).substring(2, 9),
+      queue_id: queue.id,
+      ticket_code: ticketCode,
+      visitor_name: (data.visitor_name || '').trim() || 'Visitante',
+      visitor_contact: (data.visitor_contact || '').trim(),
+      visitor_email: (data.visitor_email || '').trim(),
+      service_name: chosenService,
+      priority: matchedService?.priority || 'normal',
+      status: 'waiting',
+      position: queueVisits.filter((v) => v.status === 'waiting').length + 1,
+      joined_at: new Date().toISOString(),
+      notes: (data.notes || '').trim(),
+    };
+
+    cache.visits.push(newVisit);
+    cache.version += 1;
+    try {
+      localStorage.setItem('mi_turno_server_cache', JSON.stringify(cache));
+    } catch {
+      // ignore storage error
+    }
+    window.dispatchEvent(new Event('mi_turno_updated'));
+    broadcast?.postMessage({ ts: Date.now() });
+    return newVisit;
   }
 
   static updateVisitStatus(
